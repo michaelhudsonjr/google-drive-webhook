@@ -1,45 +1,47 @@
 # Google Drive Webhook
 
-Send metadata about recently created or updated Google Drive files to an HTTPS webhook using Google Apps Script. Connect a small Drive folder to Make or another automation service without running your own server.
+Use a file upload in a specific Google Drive folder to start a Make or n8n workflow. Google Apps Script checks the folder on a schedule and sends file metadata as a JSON POST to your webhook URL when it finds an eligible file.
 
-Originally built for a journal workflow: a file in Drive becomes the starting point for a downstream automation. This public version separates private configuration from source code and adds delivery tracking, error handling, and repeat-safe trigger setup.
+The purpose is to start the downstream workflow when a file is uploaded. Detection uses a recent last-modified timestamp, so edits can qualify too. This follows the original community approach and does not promise upload-only detection.
+
+## How it works
 
 ```mermaid
 flowchart LR
-  A[Google Drive folder] --> B[Apps Script polls every minute]
-  B --> C{Recently modified and not delivered?}
-  C -->|Yes| D[POST JSON to webhook]
-  D --> E[Record delivery after HTTP 2xx]
-  D --> F[Make or another receiver]
+  A[Apps Script time trigger] --> B[Check the selected Drive folder]
+  B --> C[Recent file not in cache]
+  C --> D[POST file metadata to webhook URL]
+  D --> E[Make or n8n workflow]
 ```
 
-## Quick start
+The trigger is configured in the Apps Script interface. `Code.gs` only checks the folder, sends the payload, and temporarily caches processed file IDs.
 
-Use a new standalone Apps Script project and a test folder first. You need a Google account with access to that folder and an HTTPS endpoint that accepts the JSON below. A Make custom webhook can receive it directly; other services may need a payload adapter. No web app deployment is needed.
+## Setup
 
-1. Create a project at [Google Apps Script](https://script.google.com/) and paste [Code.gs](Code.gs) into its `Code.gs` file.
-2. In **Project Settings**, enable **Show "appsscript.json" manifest file in editor**. Copy [appsscript.json](appsscript.json) into that file. It requests Drive read access, external requests, and permission to manage triggers.
-3. In **Project Settings → Script properties**, add these values:
+1. Create a standalone project at [script.google.com](https://script.google.com/) and paste [Code.gs](Code.gs) into the editor.
+2. Replace `YOUR_FOLDER_ID` with the folder ID from its Drive URL (the part after `/folders/`). Replace `https://example.com/your-webhook` with the HTTPS webhook URL from Make, n8n, or another receiver. Use the endpoint URL that your receiver provides for the mode you are testing or running.
+3. Save the script. Select `checkForNewFiles` in the function dropdown and click **Run** to authorize Drive access and external requests. Review the permissions for your own project before granting access; Google may show an unverified-app warning for a personal project. A manual run can send real requests for recent files already in the folder.
+4. Open **Triggers** (the clock icon) and click **Add Trigger**. Use:
 
-   | Property | Value |
+   | Setting | Value |
    | --- | --- |
-   | `FOLDER_ID` | The ID after `/folders/` in your Drive folder URL |
-   | `WEBHOOK_URL` | Your private HTTPS receiver URL |
+   | Function | `checkForNewFiles` |
+   | Deployment | `Head` |
+   | Event source | `Time-driven` |
+   | Time-based trigger type | `Minutes timer` |
+   | Minute interval | `Every minute` |
 
-4. Put the receiver into its listening mode, then create or edit a test file directly in the folder.
-5. Select `checkForNewFiles` and click **Run**. Review Google's permission request and authorize your own project. A personal, unverified project may show an unverified-app warning; review the source and requested permissions before continuing. Confirm the receiver got the payload.
-6. Run `startMonitoring` once. It installs a trigger that requests a check every minute. Running it again does not add another trigger for your account. `main` is a compatibility alias for this setup step.
-7. Run `stopMonitoring` to remove your monitor triggers. It keeps configuration and recent delivery receipts.
+5. Save. Keep one trigger for this function. If it is already configured as above, keep it; no setup function needs to be run. To stop scheduled checks, delete that trigger in the interface.
+6. Put the receiver into listening mode or enable its workflow as appropriate. Upload a test file directly into the selected folder and confirm its metadata arrives. Use **Executions** to inspect scheduled runs and errors.
 
-Only one account should install the trigger for a project. Triggers run as their creator, and each account can only see/manage its own installed triggers. Copying files here does not change any existing Apps Script project or its triggers.
+No web app deployment or separate server is needed. This script uses the built-in `DriveApp` service, so you do not need to add the advanced Drive API service from the inspiration post. The optional [appsscript.json](appsscript.json) records the V8 runtime and Drive read-only/external-request scopes; the standard editor setup can infer permissions from the code.
 
 ## Payload
 
-One POST is sent for each eligible file version, using `Content-Type: application/json`:
+The script sends `Content-Type: application/json` with these fields:
 
 ```json
 {
-  "eventId": "EXAMPLE_FILE_ID:1796472000000",
   "fileId": "EXAMPLE_FILE_ID",
   "fileName": "Example journal entry.txt",
   "fileUrl": "https://drive.google.com/file/d/EXAMPLE_FILE_ID/view",
@@ -49,49 +51,40 @@ One POST is sent for each eligible file version, using `Content-Type: applicatio
 }
 ```
 
-The payload contains metadata, not file contents. Sharing permissions remain under Drive's control; a receiver needs its own authorized access to read a private file. Use `eventId` (file ID plus last-modified timestamp) as a deduplication key at the receiver.
+Make and n8n can use these fields in subsequent workflow steps. File contents are not sent, and the webhook does not grant access to private files; the receiver needs its own authorized Drive connection if it needs to download them.
 
-## Detection and delivery behavior
+## Behavior and limits
 
-- The default window is **five minutes based on last-modified time**, matching the original script's selection rule. Files already inside that window at first run are eligible too. Edit `SETTINGS.lookbackMinutes` to change it.
-- Only files directly inside the selected folder are scanned. Subfolders, deletions, and moves of old files into the folder are not tracked. This is polling, not a Drive change subscription.
-- Successful HTTP 2xx responses create persistent Script Property receipts. Each modified version can be delivered once in normal operation. Old receipts are pruned after they leave the window. The original script used a temporary, one-hour per-file cache; this version allows a later edit to generate its own event.
-- Non-2xx responses (including redirects) and network failures leave the file eligible for another attempt on the next poll **only while it remains in the window**. Failures for one file do not stop attempts for the others. There is no durable retry queue.
-- A script lock prevents overlapping runs of the same project from sending concurrently. Delivery is not exactly once: a receiver may accept a request before a timeout or before receipt storage fails. Deduplicate downstream.
-- Downtime longer than the window can miss files. Multiple edits between checks collapse into the latest observed version. A file removed before a check may never be observed.
-- Every run scans the entire folder. This is intended for small personal workflows. Large folders and high volumes can exceed execution, fetch, or property quotas; choose a change-feed/queue architecture for those workloads. Increasing the polling interval beyond the lookback window creates gaps.
+- **Scheduled checks:** Apps Script polls the folder every minute. This moves the recurring check to Google; the receiver workflow starts on a webhook request. It is not an instant Drive upload subscription.
+- **Five-minute window:** `isRecentlyCreated` uses `getLastUpdated()`, despite its historical name. Files modified less than five minutes ago qualify, including files already present at first run. Change `threshold` to adjust the window. An edit to an uncached file can also trigger a request.
+- **Per-file cache:** A successful request caches the file ID with a requested one-hour lifetime. Edits to that file are skipped while the cache entry exists. Google can evict cache entries early, so duplicates are possible. This is not a persistent delivery ledger.
+- **Folder scope:** Only files directly in the selected folder are checked. Subfolders and deletions are not monitored. Moving an older file into the folder may not change its modification time, so that is not reliably detected.
+- **Failures and missed files:** A failed fetch stops that execution before caching the failed file. A later scheduled run may retry it while it remains within the window. Outages longer than the window can miss files. This is a small personal-workflow script, without a durable queue or exactly-once delivery.
+- **Quota limits:** Every check scans the folder. Large folders, content conversion for MIME lookup, and high request volumes can hit Apps Script limits. Monitor executions and quotas for your account.
 
-## Troubleshooting
+If you previously installed the earlier repository version, replace `Code.gs`, configure the two constants, and keep one `checkForNewFiles` trigger. Existing Script Properties from that version are no longer used. The script no longer includes `main`, `startMonitoring`, or `stopMonitoring`.
 
-Open **Executions** in Apps Script to inspect runs. A summary reports delivery/failure counts, and a run with failed files is marked failed. Raw request errors and response bodies are deliberately omitted because they can contain private data.
+## Project background and attribution
 
-- **Configuration error:** verify the two Script Properties and use an HTTPS URL.
-- **Folder error:** use the folder ID, not the whole URL, and check the trigger creator's access.
-- **Delivery failed:** check receiver availability, request logs, and that it returns HTTP 2xx directly. Redirects are not followed. Recreate or edit a test file after fixing the endpoint if the original file has aged out of the window.
-- **No payload:** edit a file directly in the folder, then run manually. An unchanged version with a receipt will be skipped.
-- **Migrating the original script:** disable its old trigger before enabling this project. This version starts with no receipts and may resend recently modified files.
+Adapted from [hugoassuncao's Make Community post, “Trigger webhook on new file upload on Google Drive”](https://community.make.com/t/trigger-webhook-on-new-file-upload-on-google-drive/30600), published March 15, 2024.
 
-## Privacy
+Michael Hudson Jr.'s journal-workflow adaptation expands the original file-ID-only payload with the file name, URL, MIME type, and creation/modification timestamps, and uses a five-minute window. This repository packages that adaptation for reuse, uses placeholder configuration, and documents trigger setup through the Apps Script interface. The underlying polling and cache approach comes from the community example.
 
-Keep real webhook URLs and folder IDs in Script Properties. Anyone with editor access to the Apps Script project can access those properties; they are not a secret vault. Only use a receiver you trust with file names, IDs, URLs, and timestamps. Replace any active webhook URL previously exposed in screenshots or shared source before using it for a public demo. Use fictional metadata in public examples.
+## Public examples and private configuration
 
-## Local verification
+Only commit placeholder folder IDs and webhook URLs. Your configured Apps Script copy contains your real values, so review it before sharing source or screenshots. Replace any active webhook URL that has already been exposed. Use fictional metadata for public demonstrations.
 
-With Node.js 22 or later, run:
+## Verification
 
-```sh
-npm test
-```
-
-No npm dependencies are needed. Tests use mocked Google services and never contact Drive or a webhook. They verify selection, version deduplication, retry behavior, locking, configuration, and trigger lifecycle. A live check in your own Google account is still required before relying on the automation.
+Run `npm test` with Node.js 22 or later. No dependencies are required. Tests mock Drive, cache, and webhook requests; they verify the five-minute selection window, metadata payload, per-file caching, and fetch failure behavior without contacting Google or your receiver. A live end-to-end check in your account is still required.
 
 ## References
 
-- [Google Apps Script installable triggers](https://developers.google.com/apps-script/guides/triggers/installable)
-- [Properties Service](https://developers.google.com/apps-script/guides/properties)
-- [Drive File metadata methods](https://developers.google.com/apps-script/reference/drive/file)
+- [Installable triggers and manual setup](https://developers.google.com/apps-script/guides/triggers/installable)
+- [Built-in DriveApp service](https://developers.google.com/apps-script/reference/drive/drive-app)
+- [Cache persistence limitations](https://developers.google.com/apps-script/reference/cache/cache-service)
 - [Apps Script quotas](https://developers.google.com/apps-script/guides/services/quotas)
 
 ## License
 
-[MIT](LICENSE) — Michael Hudson Jr.
+See [LICENSE](LICENSE). The community source is credited above; no exclusive authorship of that source is claimed.
