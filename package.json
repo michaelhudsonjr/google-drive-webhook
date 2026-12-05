@@ -1,0 +1,9 @@
+{
+  "name": "google-drive-webhook",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A Google Apps Script folder monitor that sends file metadata to a webhook.",
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=22" },
+  "license": "MIT"
+}

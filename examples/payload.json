@@ -1,0 +1,9 @@
+{
+  "eventId": "EXAMPLE_FILE_ID:1796472000000",
+  "fileId": "EXAMPLE_FILE_ID",
+  "fileName": "Example journal entry.txt",
+  "fileUrl": "https://drive.google.com/file/d/EXAMPLE_FILE_ID/view",
+  "mimeType": "text/plain",
+  "createdTime": "2026-12-05T12:00:00.000Z",
+  "lastModified": "2026-12-05T12:00:00.000Z"
+}
